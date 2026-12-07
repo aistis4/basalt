@@ -879,6 +879,17 @@ def convert(a) -> None:
         gc.collect()
         die(err)
 
+    ple_external = None
+    if getattr(a, "ple_external", False):
+        keep = [x for x in tensors if x[0] != "per_layer_token_embd.weight"]
+        if len(keep) == len(tensors):
+            die("--ple-external: the source has no per_layer_token_embd.weight")
+        t = next(x[4] for x in tensors if x[0] == "per_layer_token_embd.weight")
+        ple_external = {"tensor": "per_layer_token_embd.weight", "type": t.type_name, "shape": [int(d) for d in t.shape],
+                        "note": "not in this pack: run the engine with --ple-gguf FILE"}
+        tensors = keep
+        print(f"note: the n-gram table ({t.type_name} {[int(d) for d in t.shape]}) is left out (--ple-external)", flush=True)
+
     vision_extra = []
     if vision and base is None and not arch.mmproj_only:
         fn = load_vision_helper()
@@ -1014,6 +1025,7 @@ def convert(a) -> None:
                                                             if mtp.tuned else {"tuning": None})},
                 "vision": base_meta.get("vision") if base is not None else None if not vision else {"mmproj": "vision/mmproj", "mmproj_bytes": mmproj.stat().st_size,
                                                     "extra": [v[0] for v in vision_extra]},
+                **({"ple_external": ple_external} if ple_external else {}),
                 **({"dspark": dspark_record(dspark)} if dspark else {}),
                 **({"dspark": base_meta["dspark"]} if base is not None and "dspark" in base_meta else {}),
                 **({"dfly2": base_meta["dfly2"]} if base is not None and "dfly2" in base_meta else {}),
@@ -1612,6 +1624,9 @@ def main():
     ap.add_argument("--compat-bf16", action="store_true",
                     help="convert small projections stored in another form to BF16 (rounds)")
     ap.add_argument("--no-vision", action="store_true")
+    ap.add_argument("--ple-external", action="store_true",
+                    help="qwen4exp: leave per_layer_token_embd.weight out of the pack; the engine reads it from "
+                         "--ple-gguf FILE (any GGUF holding that tensor in the same row width)")
     ap.add_argument("--expert-stats", metavar="STATS.npz",
                     help="round each routed expert to NVFP4 against its inputs' statistics (tools/convert/"
                          "qwen4_expert_stats.py; see checkpoint.expert_stats): mean squares weigh each column's error, "

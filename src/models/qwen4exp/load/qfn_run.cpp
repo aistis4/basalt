@@ -244,8 +244,10 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
         // the source tensors hold the PLE table (a pack without per-layer embeddings has neither it nor the layer's weights)
         try {
             const basalt::GgufModel model(o.native_shards);
-            if (model.find("per_layer_token_embd.weight") == nullptr && model.find("blk.1.ple_key.weight") != nullptr) {
-                basalt::log::error("basalt generate", "%s has no per_layer_token_embd.weight", o.model.c_str());
+            if (o.ple_gguf.empty() && model.find("per_layer_token_embd.weight") == nullptr &&
+                model.find("blk.1.ple_key.weight") != nullptr) {
+                basalt::log::error("basalt generate", "%s has no per_layer_token_embd.weight (a pack made with "
+                                   "--ple-external reads it from --ple-gguf FILE)", o.model.c_str());
                 return 2;
             }
         } catch (const std::exception& e) {
