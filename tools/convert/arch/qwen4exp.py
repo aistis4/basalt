@@ -77,6 +77,30 @@ class Qwen4Exp(Arch):
                 at += n
         model.where.clear()
         model.where.update(where)
+        self.drop_nextn(model, kv)
+
+    def drop_nextn(self, model, kv):
+        P = "qwen4exp."
+        n = int(kv.get(P + "block_count", 0))
+        k = int(kv.get(P + "nextn_predict_layers", 0))
+        if k <= 0 or n <= k:
+            return
+        keep = n - k
+        drop = [name for name in model.where
+                if (m := re.match(r"blk\.(\d+)\.", name)) is not None and int(m.group(1)) >= keep]
+        for name in drop:
+            del model.where[name]
+        for g in model.files:
+            md = g.metadata
+            if P + "block_count" in md:
+                md[P + "block_count"] = keep
+            if P + "nextn_predict_layers" in md:
+                md[P + "nextn_predict_layers"] = 0
+            for key in (P + "attention.recurrent_layers", P + "attention.compress_ratios"):
+                if key in md and isinstance(md[key], (list, tuple)) and len(md[key]) == n:
+                    md[key] = list(md[key])[:keep]
+        print(f"note: the next-n block (layers {keep}..{n - 1}, {len(drop)} tensors) is left out; the pack has {keep} layers "
+              f"and no drafter", flush=True)
 
     def license(self, kv):
         """The model's license, with its full text (the license requires it in every copy)."""

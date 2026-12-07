@@ -198,7 +198,7 @@ __device__ __forceinline__ void rec_sync() {
 
 // Below sm_90 (a peer-tier build for an older card) the cluster machinery does not exist: only the SPLIT
 // instantiation is compiled there, where `cluster` is always null, so its type degenerates to void*.
-#if defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 900
+#if defined(BASALT_AMPERE) || (defined(__CUDA_ARCH__) && __CUDA_ARCH__ < 900)
 #define DM_REC_NO_CLUSTERS 1
 using DmRecClusterPtr = void*;
 #else
@@ -549,6 +549,8 @@ __global__ void __cluster_dims__(4, 1, 1) __launch_bounds__(S) rec_seg_kernel(co
     cg::cluster_group cl = cg::this_cluster();
     rec_block<MAXT, NJ, false>(seg_args(a0, r, state_off, dst, off_c, off_hv), r.n, blockIdx.x / 4, blockIdx.x % 4, sm, &cl);
 }
+#endif
+#if !DM_REC_NO_CLUSTERS || defined(BASALT_AMPERE)
 
 // a 4-byte cp.async into shared memory (the segment kernels gather their rows with these, all in flight together)
 __device__ __forceinline__ void cp_async4(void* dst, const void* src) {
@@ -801,7 +803,11 @@ __global__ void __launch_bounds__(128) gates_kernel(const DecRecArgs a, int n_to
     ab_pair<NJ>(a, wab, t, lane, dt, sa, al, be);
     if (lane == 0) { gates[(size_t) t * a.h_v + gh] = al; gates[((size_t) n_tok + t) * a.h_v + gh] = be; }
 }
-#endif  // !DM_REC_NO_CLUSTERS
+#endif
+
+#if defined(BASALT_AMPERE)
+__device__ float g_rec_o_scratch[kDecMaxT * 64 * S];
+#endif
 
 // one warp per (token, value head): the head's four 32-value sums of squares in rank order, then norm_q8 per rank
 __global__ void __launch_bounds__(128) rec_norm_kernel(const DecRecArgs a, int T) {
@@ -847,11 +853,33 @@ static void by_width(int n_embd, int max_t, L launch) {
     else if (n_embd == 2048) by_rows<K, 8>(max_t, launch);
     else by_rows<K, 10>(max_t, launch);
 }
+#if !DM_REC_NO_CLUSTERS
 template<int MAXT, int NJ> struct RecK { static constexpr auto f = rec_kernel<MAXT, NJ>; };
-template<int MAXT, int NJ> struct SplitK { static constexpr auto f = rec_split_kernel<MAXT, NJ>; };
 template<int MAXT, int NJ> struct SegK { static constexpr auto f = rec_seg_kernel<MAXT, NJ>; };
+#endif
+template<int MAXT, int NJ> struct SplitK { static constexpr auto f = rec_split_kernel<MAXT, NJ>; };
 
 void dec_gdn_rec(const DecRecArgs& a, int n_tok, void* stream) {
+#if defined(BASALT_AMPERE)
+    if (n_tok > kDecMaxT || a.h_v > 64) {
+        basalt::log::error("basalt", "dec_gdn_rec: %d rows of %d value heads exceed the Ampere build's split path", n_tok, a.h_v);
+        std::exit(1);
+    }
+    DecRecArgs b = a;
+    if (!b.o) {
+        static void* scratch[64] = {};
+        int dev = 0;
+        cudaGetDevice(&dev);
+        if (!scratch[dev] && cudaGetSymbolAddress(&scratch[dev], g_rec_o_scratch) != cudaSuccess) {
+            basalt::log::error("basalt", "dec_gdn_rec: no scratch for the split path");
+            std::exit(1);
+        }
+        b.o = (float*) scratch[dev];
+    }
+    dec_gdn_rec_split(b, n_tok, stream);
+    dec_gdn_rec_norm(b, n_tok, stream);
+    return;
+#endif
     const bool wide_dense = a.n_embd == 5120 && n_tok <= 32;
     if (n_tok < 1 || (n_tok > kDecMaxT && !wide_dense) || !dec_gdn_rec_supported(a.n_embd) || a.h_k <= 0 || a.h_v % a.h_k != 0 ||
         mapped_heads(a) < 1) {
@@ -864,12 +892,18 @@ void dec_gdn_rec(const DecRecArgs& a, int n_tok, void* stream) {
         constexpr size_t smem = sizeof(RecSmem<20, 32>);
         static bool attr_set = false;
         if (!attr_set) {
+#if !DM_REC_NO_CLUSTERS
             cudaFuncSetAttribute(rec_tree32_kernel<20>, cudaFuncAttributeMaxDynamicSharedMemorySize, (int) smem);
+#endif
             attr_set = true;
         }
+#if !DM_REC_NO_CLUSTERS
         launch_pdl(rec_tree32_kernel<20>, grid, block, smem, s, a, n_tok);
+#endif
     } else {
+#if !DM_REC_NO_CLUSTERS
         by_width<RecK>(a.n_embd, n_tok, [&](auto k) { launch_pdl(k, grid, block, 0, s, a, n_tok); });
+#endif
     }
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) { basalt::log::error("basalt", "dec_gdn_rec: %s", cudaGetErrorString(e)); std::exit(1); }
@@ -884,7 +918,13 @@ void dec_gdn_rec_seg(const DecRecArgs& a, const SegRow* rows, size_t state_off, 
     }
     const dim3 grid((unsigned) (a.h_v * 4), (unsigned) n_rows), block(S);
     const cudaStream_t s = (cudaStream_t) stream;
+#if !DM_REC_NO_CLUSTERS
     by_width<SegK>(a.n_embd, max_n, [&](auto k) { launch_pdl(k, grid, block, 0, s, a, rows, state_off, dst, off_c, off_hv); });
+#else
+    (void) grid; (void) block; (void) s;
+    basalt::log::error("basalt", "dec_gdn_rec_seg: the clustered segment recurrence is not built for sm_86 (batched windows run per segment)");
+    std::exit(1);
+#endif
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) { basalt::log::error("basalt", "dec_gdn_rec_seg: %s", cudaGetErrorString(e)); std::exit(1); }
 }

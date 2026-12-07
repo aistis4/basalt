@@ -1505,11 +1505,19 @@ void launch_wide_one(const void* w, const void* x, float* y, int n_in, int n_out
 #ifndef FZ_DEV_ONLY   // host side: another translation unit (the mid chain) takes only the device code
 
 bool dense_tc_supported(int t, int n_in) noexcept {
+#if defined(BASALT_AMPERE)
+    (void) t; (void) n_in;
+    return false;
+#endif
     return n_in > 0 && n_in % 512 == 0 &&
            (t == 12 || t == 13 || t == 14 || t == 23 || t == 11 || t == 42 || t == 8 || t == kNativeI8Row);
 }
 
 bool dense_tc_supported(int t, int n_in, int n_out, const void* w) noexcept {
+#if defined(BASALT_AMPERE)
+    (void) n_out; (void) w;
+    return dense_tc_supported(t, n_in);
+#endif
     if (t == 21) return n_in > 0 && n_in % 512 == 0 && n_out > 0 && one_ok<21>(w, n_in, n_out);
     return dense_tc_supported(t, n_in);
 }
@@ -1583,6 +1591,10 @@ void dense_tc(int type, const void* w, const void* x, float* y, int n_in, int n_
 }
 
 bool dense_tc_pair_supported(int t0, int t1, int n_in) noexcept {
+#if defined(BASALT_AMPERE)
+    (void) t0; (void) t1; (void) n_in;
+    return false;
+#endif
     auto ok = [&](int t) {
         return t == 12 || t == 13 || t == 14 || t == 21 || t == 23 || t == 11 || t == 42 || t == 8 || t == kNativeI8Row;
     };
@@ -1668,9 +1680,17 @@ void dense_tc_l2_prefetch(const void* w, size_t bytes, void* stream) {
     launch_pdl(dense_tc_l2_kernel, dim3(16), dim3(32), 0, (cudaStream_t) stream, (const uint8_t*) w, bytes);
 }
 
+#if defined(BASALT_AMPERE)
+int dense_tc_pair_mask() { return 0; }
+#else
 int dense_tc_pair_mask() { return g_pair; }
+#endif
 
+#if defined(BASALT_AMPERE)
+int dense_tc_mask() { return 0; }
+#else
 int dense_tc_mask() { return 29; }   // DEC_DTC 1 | 4 | 8 | 16 (see src/core/verify/)
+#endif
 
 #endif
 }  // namespace basalt::kernels
