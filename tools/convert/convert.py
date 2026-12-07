@@ -1396,8 +1396,11 @@ def from_exl3(a) -> None:
         die(f"{src}'s experts are not {experts.h} x {experts.ff}")
     # BASE's metadata describes this model only if every tensor agrees in shape
     base_tensors = base_meta.get("tensors", {})
-    if E.NGRAM_NAME not in base_tensors:
+    ple_external = base_meta.get("ple_external")
+    if E.NGRAM_NAME not in base_tensors and not ple_external:
         die(f"{src} has no {E.NGRAM_NAME}")
+    if ple_external and (ck.dir / E.NGRAM_FILE).is_file() and not a.ngram_from_base:
+        die(f"{src} keeps its n-gram table outside the pack (--ple-external); add --ngram-from-base")
     try:
         E.check_config(ck, kv)           # BASE's metadata (experts per token, RoPE, ...) is what the pack will run with
         E.check_vocabulary(ck.dir, kv)   # BASE's tokenizer, drafter and vision belong to one model
@@ -1416,7 +1419,9 @@ def from_exl3(a) -> None:
             ngram = E.NgramTable(ck.dir / E.NGRAM_FILE, kv, int(base_tensors[E.NGRAM_NAME]["shape"][1]))
         except S.ConvertError as e:
             die(str(e))
-    print(E.ngram_source(ngram, ck.dir, src.name, base_tensors[E.NGRAM_NAME]["type"], a.ngram_from_base), flush=True)
+    base_ple_type = (ple_external or {}).get("type") or base_tensors.get(E.NGRAM_NAME, {}).get("type", "?")
+    print(E.ngram_source(ngram, ck.dir, src.name, base_ple_type, a.ngram_from_base) +
+          (" (outside the pack: run with --ple-gguf FILE)" if ple_external else ""), flush=True)
     if partial.exists():
         partial.unlink()
     w = ModelWriter(str(partial))
@@ -1492,7 +1497,7 @@ def from_exl3(a) -> None:
                           "rounded_to_bf16": {"tensors": len(dense_src.rounded), "values": sum(dense_src.rounded.values())},
                           "transforms": {k: C.METHODS[k] for k in sorted({t.how for t in dense_src.tensors.values()})}},
                 "n_gram_table": (f"{E.NGRAM_FILE}'s rows byte for byte ({ngram.k} bits per value) and head_bias"
-                                 if ngram is not None else f"{src.name}'s {base_tensors[E.NGRAM_NAME]['type']} table"),
+                                 if ngram is not None else f"{src.name}'s {base_ple_type} table"),
                 "sections_from": {"path": src.name, "size": src.stat().st_size,
                                   "fingerprint_sha256_first_last_64mib_and_size": fingerprint(src),
                                   "copied": copied + ["gguf_kv"]}}

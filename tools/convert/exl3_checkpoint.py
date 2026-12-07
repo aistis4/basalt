@@ -288,6 +288,8 @@ def check_vocabulary(d, kv: dict) -> None:
     want = {"tokenizer.ggml.eos_token_id": token_id("eos_token"), "tokenizer.ggml.padding_token_id": token_id("pad_token"),
             "tokenizer.ggml.bos_token_id": bos, "tokenizer.ggml.add_bos_token": bool(tcfg.get("add_bos_token", False))}
     for k, v in want.items():
+        if kv.get(k) is None and k in ("tokenizer.ggml.bos_token_id", "tokenizer.ggml.padding_token_id"):
+            continue
         if kv.get(k) != v:
             raise S.ConvertError(f"{k} is {v!r} in the checkpoint's tokenizer and {kv.get(k)!r} in the base pack; "
                                  "it is not a pack of this model")
@@ -568,9 +570,11 @@ class Exl3Dense(C.CheckpointDense):
             for r in range(0, ne1, step):
                 yield ("rows", parts, r, min(step, ne1 - r), None, t.type_name)
         elif t.how in ("vrows", "zrows"):
-            yield ("all_rows", parts, 0, ne1, C._index(t.how, ne1, 2 * S.GDN_K_HEADS * S.GDN_HEAD), t.type_name)
+            k_heads, v_heads, head = self.gdn
+            yield ("all_rows", parts, 0, ne1, C._index(t.how, ne1, self.gdn_first, v_heads, k_heads, head), t.type_name)
         elif t.how == "vcols":
-            yield ("all_cols", parts, 0, ne1, C._index(t.how, ne0, 0), t.type_name)
+            k_heads, v_heads, head = self.gdn
+            yield ("all_cols", parts, 0, ne1, C._index(t.how, ne0, 0, v_heads, k_heads, head), t.type_name)
         else:
             raise S.ConvertError(f"{name}: no {t.type_name} path for the transform {t.how}")
 
