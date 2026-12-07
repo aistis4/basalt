@@ -300,11 +300,16 @@ def main():
     ap.add_argument("cmd", choices=["inventory", "fetch", "verify"])
     ap.add_argument("--out", required=True)
     ap.add_argument("--only")
+    ap.add_argument("--repo", help="read another checkpoint (e.g. Qwen/Qwen4-35B-A3B) at --revision (default main); "
+                                   "its tensors are not hash-checked")
     ap.add_argument("--revision", help="read this revision of the checkpoint instead of the pinned one (e.g. main); "
                                        "its tensors are not hash-checked")
     a = ap.parse_args()
-    if a.revision:
-        global REVISION, REPO
+    global REVISION, REPO
+    if a.repo:
+        REVISION = a.revision or "main"
+        REPO = HF_ENDPOINT + "/%s/resolve/%s/" % (a.repo, REVISION)
+    elif a.revision:
         REVISION = a.revision
         REPO = REPO.replace("/resolve/%s/" % PINNED_REVISION, "/resolve/%s/" % a.revision)
     if a.cmd == "verify":                           # offline

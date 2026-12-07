@@ -527,6 +527,10 @@ class Mtp:
         for n in MTP_EXPERTS:
             if n not in self.manifest:
                 raise ConvertError(f"{mf}: tensor {n} is missing")
+        global MTP_H, MTP_FF, MTP_NE
+        gu = self.manifest[MTP_EXPERTS[0]]["shape"]
+        if len(gu) == 3 and gu[1] % 2 == 0:
+            MTP_NE, MTP_FF, MTP_H = int(gu[0]), int(gu[1]) // 2, int(gu[2])
         self.dense_lines: list[str] = []
         self.dense_bytes = 0
 
