@@ -1,8 +1,41 @@
 // src/program/serve/request_prefill.cpp - request read_prompt operations.
 #include "prompt_parts.hpp"
 #include "request.hpp"
+#include "basalt/log.hpp"
+
+#include <algorithm>
+#include <deque>
+#include <mutex>
 
 namespace basalt::program::serve {
+
+namespace {
+
+std::mutex g_recent_mu;
+std::deque<std::vector<int64_t>> g_recent;
+constexpr size_t kRecentPrompts = 8;
+constexpr int64_t kRecentMaxIds = int64_t(1) << 19;
+
+int64_t shared_prefix(const std::vector<int64_t>& ids, int64_t below) {
+    std::lock_guard<std::mutex> lk(g_recent_mu);
+    int64_t best = 0;
+    for (const std::vector<int64_t>& p : g_recent) {
+        const int64_t m = std::min<int64_t>(std::min<int64_t>((int64_t) p.size(), (int64_t) ids.size()), below);
+        const int64_t k = std::mismatch(p.begin(), p.begin() + m, ids.begin()).first - p.begin();
+        best = std::max(best, k);
+    }
+    return best;
+}
+
+void remember_prompt(const std::vector<int64_t>& ids, int64_t upto) {
+    upto = std::min<int64_t>(std::min<int64_t>(upto, (int64_t) ids.size()), kRecentMaxIds);
+    if (upto < 1) return;
+    std::lock_guard<std::mutex> lk(g_recent_mu);
+    g_recent.emplace_front(ids.begin(), ids.begin() + upto);
+    while (g_recent.size() > kRecentPrompts) g_recent.pop_back();
+}
+
+}
 
 Flow Request::read_prompt() {
     yielded_at = -1;   // BYIELD: the read stopped here and its slot holds it
@@ -66,6 +99,17 @@ Flow Request::read_prompt() {
                   ? root_boundary(ids, turn_at, runtime_.o.turn_token, runtime_.o.reply_role_token, runtime_.o.prompt_cache_root,
                                   runtime_.o.system_role_token)
                   : -1;
+    if (runtime_.o.prompt_cache > 0 && runtime_.o.prompt_cache_root > 0 && (read_from == 0 || resumed_from0) &&
+        runtime_.req_imgs.empty()) {
+        const int64_t last = turn_at > 0 ? turn_at : n - 1;
+        const int64_t lcp = shared_prefix(ids, last);
+        if (lcp >= runtime_.o.prompt_cache_root && lcp > resume && lcp < last && (root_at < 0 || lcp < root_at)) {
+            basalt::log::info("basalt serve", "prompt cache: shared-prefix root at %lld of %lld (system prompt ends at %lld, reused %lld)",
+                              (long long) lcp, (long long) n, (long long) root_at, (long long) resume);
+            root_at = lcp;
+        }
+    }
+    remember_prompt(ids, turn_at > 0 ? turn_at : n - 1);
     // A prompt with pictures also stops right after the last picture's rows before the new turn: another question
     // about the same pictures (a new chat, or the turn asked again) then finds them read, in a checkpoint that
     // ends where the question begins.
